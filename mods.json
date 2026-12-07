@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "updated": "2026-12-07",
+  "featured": [
+    "corsa-test-skin"
+  ],
+  "mods": [
+    {
+      "id": "corsa-test-skin",
+      "name": "corsa test skin",
+      "kind": "skin",
+      "author": "Corsa Reincarnate",
+      "version": "",
+      "added": "2026-12-07",
+      "published": "2026-12-07T19:14:07Z",
+      "line": "A plain test skin for the Abarth 500",
+      "for": "abarth500",
+      "picture": "https://github.com/ijusteatgood-prog/list/releases/download/corsa-test-skin/corsa_test_skin.jpg",
+      "files": [
+        {
+          "name": "corsa_test_skin.zip",
+          "url": "https://github.com/ijusteatgood-prog/list/releases/download/corsa-test-skin/corsa_test_skin.zip",
+          "size": 26269,
+          "sha256": "de498ba9c8d314340c8b46e48f646fcee0baf650723f5fb8faec586b0b10e783"
+        }
+      ],
+      "size": 33878,
+      "inside": [
+        "corsa_test"
+      ],
+      "needs_csp": false,
+      "permission": "Own work, made for this list"
+    }
+  ]
+}
