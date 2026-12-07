@@ -153,7 +153,8 @@ jobs:
               use = parts or archives
 
               if old and [(x["name"], x["size"]) for x in old["files"]] == [(a["name"], a.get("size")) for a in use]:
-                  kind, inside, car, files, size = old["kind"], old["inside"], old.get("for"), old["files"], old["size"]
+                  kind, inside, car, size = old["kind"], old["inside"], old.get("for"), old["size"]
+                  files = [dict(x, url=a["browser_download_url"]) for x, a in zip(old["files"], use)]
               else:
                   paths = [fetch(a, folder) for a in use]
                   listed = listing(paths[0])
