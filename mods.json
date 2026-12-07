@@ -15,11 +15,11 @@
       "published": "2026-12-07T19:14:07Z",
       "line": "A plain test skin for the Abarth 500",
       "for": "abarth500",
-      "picture": "https://github.com/ijusteatgood-prog/list/releases/download/corsa-test-skin/corsa_test_skin.jpg",
+      "picture": "https://github.com/md-list/list/releases/download/corsa-test-skin/corsa_test_skin.jpg",
       "files": [
         {
           "name": "corsa_test_skin.zip",
-          "url": "https://github.com/ijusteatgood-prog/list/releases/download/corsa-test-skin/corsa_test_skin.zip",
+          "url": "https://github.com/md-list/list/releases/download/corsa-test-skin/corsa_test_skin.zip",
           "size": 26269,
           "sha256": "de498ba9c8d314340c8b46e48f646fcee0baf650723f5fb8faec586b0b10e783"
         }
