@@ -1,15 +1,3 @@
-# 's mod list: one release = one mod, and the list (mods.json) writes itself.
-# Each time a release is published, edited or deleted, this reads it and updates mods.json, which the app reads.
-# It also reads every release again when this file changes, and by the Run workflow button (Actions, Mod list).
-#
-# A release: the tag is the mod's id (lower-case letters, digits, dashes: bdc-street-v4); the title is its name;
-# the description holds a few lines (author and permission are needed):
-#     author: BDC Riiland
-#     permission: OverTake DM, 2026-12-10
-#     line: 10 street cars
-#     featured: no
-# and the files: the mod's zip, 7z or rar (its parts .001, .002 ... at 2 GB or more) and one picture.
-# A red mark in the Actions tab says why a release could not be listed.
 name: Mod list
 
 on:
@@ -18,74 +6,35 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/mod-list.yml']
+    paths: [.github/workflows/mod-list.yml]
 
 permissions:
   contents: write
 
-# one run at a time, in order, so that two changes never overwrite each other
-concurrency:
-  group: mod-list
-  cancel-in-progress: false
+concurrency: mod-list
 
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - name: 7-Zip (for 7z and rar archives)
-        run: command -v 7zz >/dev/null || command -v 7z >/dev/null || (sudo apt-get update -q && sudo apt-get install -y -q 7zip)
-      - name: Read the releases
+
+      - name: Install 7-Zip
+        run: command -v 7z || (sudo apt-get update && sudo apt-get install -y 7zip)
+
+      - name: Update mods.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - <<'PY'
-          """Keeps mods.json in step with this repo's releases. GitHub runs it by itself (this file)
-          each time a release is published, edited or deleted; nobody runs it by hand.
+          python3 - <<'EOF'
+          import datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
-          One release = one mod:
-            - the tag is the mod's id (lower-case letters, digits, dashes: `bdc-street-v4`);
-            - the title is its name;
-            - the description holds a few lines `key: value` (author and permission are needed):
-                  author: BDC Riiland
-                  permission: OverTake DM, 2026-12-10
-                  line: 10 street cars          (one short line under the name)
-                  version: 4                    (shown, optional)
-                  featured: yes                 (into the big banner, optional)
-                  csp: yes                      (only drives with Custom Shaders Patch, optional)
-            - the files: the mod's zip, 7z or rar (or its parts .001, .002 ... when it is 2 GB or more), and one picture
-              (jpg, png or webp), optional.
-          A pre-release or a draft is not listed. Deleting the release takes the mod out.
-
-          What it works out from the archive: what kind of mod it is (car, track or skin), what is in it, the car a skin is
-          for, the size unpacked, and each file's size and SHA-256 (the app checks every download against them). Anything
-          wrong (no car, track or skin inside, Custom Shaders Patch itself, a line missing): the run fails with the reason,
-          shown in the Actions tab, and the list is left as it was.
-
-          Also when the job file changes, or by the Run workflow button (Actions tab, Mod list): every release is read again.
-
-          For a test on a PC (in the repo's folder): LOCAL_ASSETS=<folder holding the release's files> python - <event.json>
-          (or RELEASES_JSON=<a list of releases> for the run of every release)
-          """
-          import datetime
-          import hashlib
-          import json
-          import os
-          import re
-          import shutil
-          import subprocess
-          import sys
-          import tempfile
-          import urllib.request
-          import zipfile
-
-          LIST = "mods.json"  # in the repo's top folder; made at the first release
+          LIST = "mods.json"
           ARCHIVES = (".zip", ".7z", ".rar")
           PICTURES = (".jpg", ".jpeg", ".png", ".webp")
-          PART = re.compile(r"^(.*\.(zip|7z|rar))\.(\d{3})$", re.I)
+          PART = re.compile(r"\.(zip|7z|rar)\.(\d{3})$", re.I)
 
 
           class Refused(Exception):
@@ -93,12 +42,11 @@ jobs:
 
 
           def fields(body):
-              """The description's `key: value` lines (keys lower-case; other lines ignored)."""
               out = {}
               for line in (body or "").splitlines():
                   m = re.match(r"\s*([A-Za-z][A-Za-z _-]*?)\s*:\s*(.*?)\s*$", line)
                   if m:
-                      out[m.group(1).lower().replace(" ", "_").replace("-", "_")] = m.group(2)
+                      out[re.sub(r"[ -]", "_", m[1].lower())] = m[2]
               return out
 
 
@@ -107,19 +55,14 @@ jobs:
 
 
           def fetch(asset, folder):
-              """The release's file, downloaded (or, in a test, taken from LOCAL_ASSETS)."""
-              local = os.environ.get("LOCAL_ASSETS")
               dest = os.path.join(folder, asset["name"])
-              if local:
-                  shutil.copyfile(os.path.join(local, asset["name"]), dest)
-                  return dest
               req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "mod-list"})
               with urllib.request.urlopen(req, timeout=600) as r, open(dest, "wb") as f:
                   shutil.copyfileobj(r, f, 1 << 20)
               return dest
 
 
-          def digest(path):
+          def sha256(path):
               h = hashlib.sha256()
               with open(path, "rb") as f:
                   for block in iter(lambda: f.read(1 << 20), b""):
@@ -128,133 +71,116 @@ jobs:
 
 
           def listing(path):
-              """(path, size) of every file in the archive: zip by Python, 7z and rar (and parts) by 7-Zip."""
               if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
                   with zipfile.ZipFile(path) as z:
                       return [(i.filename.replace("\\", "/"), i.file_size) for i in z.infolist() if not i.is_dir()]
-              seven = shutil.which("7zz") or shutil.which("7z") or shutil.which("7za") or (r"C:\Program Files\7-Zip\7z.exe" if os.path.exists(r"C:\Program Files\7-Zip\7z.exe") else None)
-              if not seven:
-                  raise Refused("7-Zip is not there to read this archive")
-              out = subprocess.run([seven, "l", "-slt", "-ba", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
-              if out.returncode != 0:
-                  raise Refused("the archive can't be read: " + (out.stderr.strip() or out.stdout.strip())[:300])
+              exe = os.environ.get("SEVENZIP") or shutil.which("7zz") or shutil.which("7z") or "7z"
+              out = subprocess.run([exe, "l", "-slt", "-ba", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              if out.returncode:
+                  raise Refused("can't read the archive: " + (out.stderr or out.stdout).strip()[:300])
               files, cur = [], {}
               for line in out.stdout.splitlines() + [""]:
-                  if not line.strip():
-                      if cur.get("Path") and cur.get("Folder", "-") != "+" and "D" not in cur.get("Attributes", ""):
-                          files.append((cur["Path"].replace("\\", "/"), int(cur.get("Size") or 0)))
-                      cur = {}
-                  elif " = " in line:
+                  if " = " in line:
                       k, v = line.split(" = ", 1)
                       cur[k.strip()] = v
+                  elif cur:
+                      if cur.get("Path") and cur.get("Folder") != "+" and "D" not in cur.get("Attributes", ""):
+                          files.append((cur["Path"].replace("\\", "/"), int(cur.get("Size") or 0)))
+                      cur = {}
               return files
 
 
-          def what(files):
-              """kind, the names inside, the car a skin is for: read the way the app reads an archive (Mods.plan)."""
-              children, real = {}, {}
-              dwrite = extension = False
+          def classify(files):
+              kids, real, dwrite, ext = {}, {}, False, False
               for path, _ in files:
                   low = path.lower()
-                  if low == "dwrite.dll" or low.endswith("/dwrite.dll"):
-                      dwrite = True
-                  if low.startswith("extension/"):
-                      extension = True
+                  dwrite |= low.split("/")[-1] == "dwrite.dll"
+                  ext |= low.startswith("extension/")
                   parts, at = path.split("/"), ""
-                  for k, p in enumerate(parts):
-                      last = k == len(parts) - 1
-                      children.setdefault(at.lower(), set()).add(p.lower() + ("" if last else "/"))
-                      at = p if not at else at + "/" + p
-                      if not last:
+                  for i, p in enumerate(parts):
+                      leaf = i == len(parts) - 1
+                      kids.setdefault(at.lower(), set()).add(p.lower() + ("" if leaf else "/"))
+                      at = f"{at}/{p}" if at else p
+                      if not leaf:
                           real.setdefault(at.lower(), at)
-              inside_ext = lambda f: "/extension/" in "/" + f + "/"
-              cars, tracks = [], []
-              for f in sorted(children):
-                  if not f or inside_ext(f) or any(f.startswith(x + "/") for x in cars + tracks):
+
+              def skip(f, found):
+                  return "/extension/" in f"/{f}/" or any(f.startswith(x + "/") for x in found)
+
+              cars, tracks, skins = [], [], []
+              for f in sorted(kids):
+                  if not f or skip(f, cars + tracks):
                       continue
-                  ch = children[f]
-                  if "data.acd" in ch or "data/" in ch:
+                  k = kids[f]
+                  if "data.acd" in k or "data/" in k:
                       cars.append(f)
-                  elif "ui/" in ch and (any(c.endswith(".kn5") for c in ch) or any(c.startswith("models") and c.endswith(".ini") for c in ch)):
+                  elif "ui/" in k and any(c.endswith(".kn5") or (c.startswith("models") and c.endswith(".ini")) for c in k):
                       tracks.append(f)
-              skins = []
-              for f in sorted(children):
-                  parts = f.split("/")
-                  if len(parts) >= 3 and parts[-2] == "skins" and not inside_ext(f) and not any(f.startswith(x + "/") for x in cars + tracks):
+              for f in sorted(kids):
+                  p = f.split("/")
+                  if len(p) >= 3 and p[-2] == "skins" and not skip(f, cars + tracks):
                       skins.append(f)
-              base = lambda f: real.get(f, f).split("/")[-1]
+
+              name = lambda f: real.get(f, f).split("/")[-1]
               if cars:
-                  return "car", [base(f) for f in cars], None
+                  return "car", [name(f) for f in cars], None
               if tracks:
-                  return "track", [base(f) for f in tracks], None
+                  return "track", [name(f) for f in tracks], None
               if skins:
-                  return "skin", [base(f) for f in skins], real.get(skins[0], skins[0]).split("/")[-3]
-              if dwrite and extension:
-                  raise Refused("that's Custom Shaders Patch: it comes with app updates, not as a mod")
+                  return "skin", [name(f) for f in skins], real[skins[0]].split("/")[-3]
+              if dwrite and ext:
+                  raise Refused("that's Custom Shaders Patch, it comes with app updates")
               raise Refused("no car, track or skin in the archive")
 
 
-          def entry(release, folder, old=None):
-              tag = release["tag_name"]
+          def entry(rel, folder, old=None):
+              tag = rel["tag_name"]
               if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", tag):
-                  raise Refused(f"the tag '{tag}' must be lower-case letters, digits and dashes (it is the mod's id)")
-              f = fields(release.get("body"))
+                  raise Refused("the tag must be lower-case letters, digits and dashes")
+              f = fields(rel.get("body"))
               for need in ("author", "permission"):
                   if not f.get(need):
-                      raise Refused(f"the description needs a line '{need}: ...'")
-              assets = release.get("assets", [])
+                      raise Refused(f"the description needs a '{need}:' line")
+
+              assets = rel.get("assets", [])
+              parts = sorted((a for a in assets if PART.search(a["name"])), key=lambda a: a["name"])
               archives = [a for a in assets if a["name"].lower().endswith(ARCHIVES)]
-              parts = sorted([a for a in assets if PART.match(a["name"])], key=lambda a: int(PART.match(a["name"]).group(3)))
               pics = [a for a in assets if a["name"].lower().endswith(PICTURES)]
               if parts and archives:
-                  raise Refused("attach either the archive or its parts, not both")
+                  raise Refused("attach the archive or its parts, not both")
               if not parts and len(archives) != 1:
-                  raise Refused("attach the mod's zip, 7z or rar (one file), or its parts (.001, .002 ...)")
+                  raise Refused("attach one zip, 7z or rar (or its .001, .002 ... parts)")
               use = parts or archives
-              same = old and [(x["name"], x["size"]) for x in old.get("files", [])] == [(a["name"], a.get("size")) for a in use]
-              if same:
-                  # (the same files as last time: only the text changed; nothing downloaded again)
-                  kind, inside, car = old["kind"], old.get("inside", []), old.get("for")
+
+              if old and [(x["name"], x["size"]) for x in old["files"]] == [(a["name"], a.get("size")) for a in use]:
+                  kind, inside, car, files, size = old["kind"], old["inside"], old.get("for"), old["files"], old["size"]
               else:
                   paths = [fetch(a, folder) for a in use]
-                  files = listing(paths[0])
-                  kind, inside, car = what(files)
-              e = {
-                  "id": tag,
-                  "name": (release.get("name") or tag).strip(),
-                  "kind": kind,
-                  "author": f["author"],
-                  "version": f.get("version", ""),
-                  "added": (release.get("published_at") or datetime.datetime.now(datetime.timezone.utc).isoformat())[:10],
-                  "published": release.get("published_at") or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                  "line": f.get("line", ""),
-              }
+                  listed = listing(paths[0])
+                  kind, inside, car = classify(listed)
+                  files = [{"name": a["name"], "url": a["browser_download_url"], "size": os.path.getsize(p), "sha256": sha256(p)}
+                           for a, p in zip(use, paths)]
+                  size = sum(s for _, s in listed)
+
+              published = rel.get("published_at") or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+              e = {"id": tag, "name": (rel.get("name") or tag).strip(), "kind": kind, "author": f["author"],
+                   "version": f.get("version", ""), "added": published[:10], "published": published, "line": f.get("line", "")}
               if car:
                   e["for"] = car
               if pics:
                   e["picture"] = pics[0]["browser_download_url"]
-              if same:
-                  e["files"], e["size"] = old["files"], old.get("size", 0)
-              else:
-                  e["files"] = [{"name": a["name"], "url": a["browser_download_url"], "size": os.path.getsize(p), "sha256": digest(p)} for a, p in zip(use, paths)]
-                  e["size"] = sum(s for _, s in files)
-              e["inside"] = inside
-              e["needs_csp"] = yes(f.get("csp"))
-              e["permission"] = f["permission"]
+              e.update(files=files, size=size, inside=inside, needs_csp=yes(f.get("csp")), permission=f["permission"])
               return e, yes(f.get("featured"))
 
 
           def releases():
-              """Every release of the repo (GitHub's API; a test passes them in RELEASES_JSON)."""
-              test = os.environ.get("RELEASES_JSON")
-              if test:
-                  with open(test, encoding="utf-8") as fh:
-                      return json.load(fh)
+              if len(sys.argv) > 1:
+                  with open(sys.argv[1], encoding="utf-8") as f:
+                      return json.load(f)
               out, page = [], 1
               while True:
-                  req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100&page={page}",
-                                               headers={"User-Agent": "mod-list", "Accept": "application/vnd.github+json",
-                                                        "Authorization": "Bearer " + os.environ.get("GITHUB_TOKEN", "")})
+                  url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100&page={page}"
+                  req = urllib.request.Request(url, headers={"User-Agent": "mod-list", "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
                   with urllib.request.urlopen(req, timeout=60) as r:
                       batch = json.load(r)
                   out += batch
@@ -263,84 +189,47 @@ jobs:
                   page += 1
 
 
-          def save(data):
-              data["mods"].sort(key=lambda m: m.get("published", m.get("added", "")), reverse=True)
-              data["updated"] = datetime.date.today().isoformat()
-              with open(LIST, "w", encoding="utf-8", newline="\n") as fh:
-                  json.dump(data, fh, indent=2, ensure_ascii=False)
-                  fh.write("\n")
-
-
           def main():
-              data = {"format": 1, "updated": "", "featured": [], "mods": []}
+              old = {}
               if os.path.exists(LIST):
-                  with open(LIST, encoding="utf-8") as fh:
-                      data = json.load(fh)
-              old = {m["id"]: m for m in data["mods"]}
-              event_path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("GITHUB_EVENT_PATH", "")
-              event = {}
-              if event_path and os.path.exists(event_path):
-                  with open(event_path, encoding="utf-8") as fh:
-                      event = json.load(fh)
+                  with open(LIST, encoding="utf-8") as f:
+                      old = {m["id"]: m for m in json.load(f)["mods"]}
 
-              if "release" in event:
-                  # one release changed: only that one is read again
-                  action, release = event.get("action"), event["release"]
-                  tag = release["tag_name"]
-                  data["mods"] = [m for m in data["mods"] if m.get("id") != tag]
-                  data["featured"] = [i for i in data["featured"] if i != tag]
-                  if action not in ("deleted", "unpublished") and not release.get("draft") and not release.get("prerelease"):
-                      with tempfile.TemporaryDirectory() as folder:
-                          try:
-                              e, featured = entry(release, folder, old.get(tag))
-                          except Refused as why:
-                              print(f"::error title={tag} not listed::{why}")
-                              sys.exit(1)
-                      data["mods"].append(e)
-                      if featured:
-                          data["featured"].insert(0, tag)
-                      print(f"{e['name']} ({e['kind']}, {len(e['files'])} file(s), {e['size'] // 1_000_000} MB unpacked): listed")
-                  else:
-                      print(f"{tag}: not listed")
-                  save(data)
-                  return
-
-              # the Run workflow button, or the job file changed: every release read again (files already known are not
-              # downloaded again); releases gone are taken out
-              mods, featured, bad = [], [], 0
-              for release in releases():
-                  tag = release["tag_name"]
-                  if release.get("draft") or release.get("prerelease"):
+              mods, featured, failed = [], [], 0
+              for rel in releases():
+                  if rel.get("draft") or rel.get("prerelease"):
                       continue
                   with tempfile.TemporaryDirectory() as folder:
                       try:
-                          e, feat = entry(release, folder, old.get(tag))
+                          e, feat = entry(rel, folder, old.get(rel["tag_name"]))
                       except Refused as why:
-                          print(f"::error title={tag} not listed::{why}")
-                          bad += 1
+                          print(f"::error title={rel['tag_name']}::{why}")
+                          failed += 1
                           continue
                   mods.append(e)
                   if feat:
-                      featured.append(tag)
-                  print(f"{e['name']}: listed")
-              data["mods"], data["featured"] = mods, featured
-              save(data)
-              print(f"{len(mods)} mods listed" + (f", {bad} not (see the errors)" if bad else ""))
-              if bad:
-                  sys.exit(1)
+                      featured.append(e["id"])
+
+              mods.sort(key=lambda m: m["published"], reverse=True)
+              featured.sort(key=lambda i: next(m["published"] for m in mods if m["id"] == i), reverse=True)
+              data = {"format": 1, "updated": datetime.date.today().isoformat(), "featured": featured, "mods": mods}
+              with open(LIST, "w", encoding="utf-8", newline="\n") as f:
+                  json.dump(data, f, indent=2, ensure_ascii=False)
+                  f.write("\n")
+              print(f"{len(mods)} mods listed" + (f", {failed} refused" if failed else ""))
+              sys.exit(1 if failed else 0)
 
 
-          if __name__ == "__main__":
-              main()
-          PY
-      - name: Save the list
+          main()
+          EOF
+
+      - name: Commit
         if: always()
         run: |
-          git config user.name "mod-list"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           [ -f mods.json ] || exit 0
+          git config user.name github-actions
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add mods.json
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "List: ${{ github.event_name }} ${{ github.event.release.tag_name }}"
-          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep 5; done
-          exit 1
+          git diff --cached --quiet && exit 0
+          git commit -m "Update mods.json"
+          git pull --rebase origin main && git push origin HEAD:main
